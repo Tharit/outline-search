@@ -48,8 +48,11 @@ SEARCH_DESCRIPTION = (
     "(a query like 'temperature preference' finds 'Anna likes the living room cooler in the "
     "evening', also across German/English/Catalan) and also matches exact identifiers such as "
     "entity IDs, device names and model numbers. Returns the best-matching passages with "
-    "document title, heading path, document_id, collection, URL and last-updated time. "
-    "Passages are excerpts; call read_doc with a document_id when you need the full document."
+    "document title, heading path, document_id, collection, URL and last-updated time, "
+    "ordered by `score`. `similarity` (0-1) says how close each passage is to the query: "
+    "low values mean nothing really relevant was found, so don't rely on such passages. "
+    "Use min_similarity to drop weak matches. Passages are excerpts; call read_doc with a "
+    "document_id when you need the full document."
 )
 
 READ_DESCRIPTION = (
@@ -126,7 +129,10 @@ async def http_search(request: Request) -> JSONResponse:
     try:
         body = await _json_body(request)
         result = await _state(request).service.search(
-            body.get("query"), body.get("limit"), body.get("collection_ids")
+            body.get("query"),
+            body.get("limit"),
+            body.get("collection_ids"),
+            body.get("min_similarity"),
         )
     except InvalidRequest as exc:
         return _bad_request(exc)
@@ -204,9 +210,16 @@ def build_mcp(get_state) -> MCPServer:
             list[str] | None,
             Field(description="Optional: only search these collection UUIDs"),
         ] = None,
+        min_similarity: Annotated[
+            float,
+            Field(
+                description="Optional: drop passages with similarity below this (0-1); "
+                "0 = no cut-off"
+            ),
+        ] = 0.0,
     ) -> dict[str, Any]:
         try:
-            return await get_state().service.search(query, limit, collection_ids)
+            return await get_state().service.search(query, limit, collection_ids, min_similarity)
         except InvalidRequest as exc:
             raise ToolError(str(exc)) from None
 

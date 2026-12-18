@@ -84,6 +84,72 @@ def seed(fake: FakeOutline) -> dict[str, str]:
 # ---------------------------------------------------------------------------- sync basics
 
 
+async def test_stopwords_do_not_drive_full_text_ranking(env):
+    """Regression (real wiki, 2026-12-18): 'Tool um hintergrund zu entfernen' ranked a long
+    German text high on the full-text side only because it contains 'um' and 'zu'."""
+    tools = env.outline.add_doc(
+        "Graphic Tools", "Hintergrund entferner: <https://liftapp.example/remove>", None
+    )
+    filler = " ".join(
+        ["Wir haben um eine Aktualisierung gebeten, um das Angebot zu prüfen und zu klären."] * 15
+    )
+    env.outline.add_doc("Lüftung", filler, None)
+    await env.indexer.full_sync()
+    hits = await env.store.hits(
+        await env.store.text_candidates("Tool um hintergrund zu entfernen", 10, None)
+    )
+    assert [h.title for h in hits.values()] == ["Graphic Tools"]
+    res = await env.service.search("Tool um hintergrund zu entfernen", limit=1)
+    assert res["results"][0]["document_id"] == tools
+
+
+async def test_distinct_terms_beat_repetition(env):
+    env.outline.add_doc("Both", "Die Heizung im Wohnzimmer.", None)
+    env.outline.add_doc("Repeat", " ".join(["Heizung"] * 40), None)
+    await env.indexer.full_sync()
+    ids = await env.store.text_candidates("heizung wohnzimmer", 10, None)
+    hits = await env.store.hits(ids)
+    assert [hits[i].title for i in ids] == ["Both", "Repeat"]
+
+
+async def test_only_stopwords_means_no_full_text_candidates(env):
+    seed(env.outline)
+    await env.indexer.full_sync()
+    assert await env.store.text_candidates("und zu um the of", 10, None) == []
+    # the vector side still answers
+    assert (await env.service.search("und zu um the of"))["results"]
+
+
+async def test_similarity_is_reported_and_min_similarity_filters(env):
+    seed(env.outline)
+    await env.indexer.full_sync()
+    res = await env.service.search("temperature preference", limit=5)
+    sims = [r["similarity"] for r in res["results"]]
+    assert all(isinstance(s, float) and -1.0 <= s <= 1.0 for s in sims)
+    top = res["results"][0]
+    assert top["title"] == "Preferences"
+    assert top["similarity"] == max(sims)
+    others = [s for s in sims[1:]]
+    assert others and max(others) < top["similarity"]
+
+    threshold = (top["similarity"] + max(others)) / 2
+    filtered = await env.service.search("temperature preference", limit=5, min_similarity=threshold)
+    assert [r["title"] for r in filtered["results"]] == ["Preferences"]
+    # nothing close enough -> an empty result instead of the least-bad passages
+    nothing = await env.service.search("quantum chromodynamics", min_similarity=0.99)
+    assert nothing["results"] == []
+
+
+async def test_text_only_mode_has_no_similarity_and_no_cutoff(env):
+    seed(env.outline)
+    await env.indexer.full_sync()
+    env.embedder.fail = True
+    res = await env.service.search("staubsauger", min_similarity=0.9)
+    assert res["mode"] == "text_only"
+    assert res["results"][0]["title"] == "Vacuum"
+    assert res["results"][0]["similarity"] is None
+
+
 async def test_initial_sync_indexes_published_documents_only(env):
     ids = seed(env.outline)
     stats = await env.indexer.full_sync()

@@ -17,6 +17,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from .chunker import Chunk
 from .embeddings import to_pgvector
+from .stopwords import STOPWORDS
 
 # tokens that look like identifiers (entity IDs, model numbers, paths): contain a separator
 # between word characters, e.g. light.kitchen_ceiling_2, SM-G991B, /dev/ttyUSB0
@@ -269,37 +270,64 @@ class Store:
     async def text_candidates(
         self, query: str, k: int, collection_ids: Sequence[str] | None
     ) -> list[int]:
-        """Full-text candidates, `simple` config. Terms are ORed (natural-language queries
-        rarely contain only terms that all occur in one chunk); identifier-looking tokens
-        additionally count as exact phrases and rank first."""
+        """Full-text candidates, `simple` config.
+
+        The query's lexemes minus stopwords (German/English/Catalan) are ORed — natural-
+        language queries rarely have all their words in one chunk. Ranking, best first:
+        exact matches of identifier-looking tokens (light.kitchen_ceiling_2) as phrases,
+        then the number of *distinct* query terms a chunk contains, then ts_rank_cd normalised
+        by chunk length (so long texts do not win by repetition)."""
         idents = identifier_tokens(query)
-        params: dict[str, Any] = {"q": query, "k": k, "idents": idents}
+        params: dict[str, Any] = {
+            "q": query,
+            "k": k,
+            "idents": idents,
+            "stop": sorted(STOPWORDS),
+        }
         where_coll = ""
         if collection_ids:
             where_coll = "AND c.collection_id = ANY(%(colls)s::uuid[])"
             params["colls"] = list(collection_ids)
         stmt = f"""
-            WITH q AS (
-                SELECT NULLIF(
-                    replace(plainto_tsquery('simple', %(q)s)::text, ' & ', ' | '), ''
-                )::tsquery AS anyq
+            WITH terms AS (
+                SELECT plainto_tsquery('simple', u.lexeme) AS tq
+                FROM unnest(to_tsvector('simple', %(q)s)) AS u
+                WHERE u.lexeme <> ALL(%(stop)s::text[])
+            ),
+            anyq AS (
+                SELECT string_agg(tq::text, ' | ')::tsquery AS q
+                FROM terms WHERE tq::text <> ''
             ),
             p AS (
                 SELECT phraseto_tsquery('simple', t) AS pq
                 FROM unnest(%(idents)s::text[]) AS t
             )
             SELECT c.id
-            FROM chunks c, q
-            WHERE q.anyq IS NOT NULL AND c.tsv @@ q.anyq {where_coll}
+            FROM chunks c, anyq
+            WHERE anyq.q IS NOT NULL AND c.tsv @@ anyq.q {where_coll}
             ORDER BY
                 (SELECT count(*) FROM p WHERE c.tsv @@ p.pq) DESC,
-                ts_rank_cd(c.tsv, q.anyq) DESC,
+                (SELECT count(*) FROM terms WHERE c.tsv @@ terms.tq) DESC,
+                ts_rank_cd(c.tsv, anyq.q, 1) DESC,
                 c.id
             LIMIT %(k)s
         """
         async with self.pool.connection() as conn:
             cur = await conn.execute(stmt, params)
             return [r[0] for r in await cur.fetchall()]
+
+    async def similarities(
+        self, chunk_ids: Sequence[int], vector: Sequence[float]
+    ) -> dict[int, float]:
+        """Cosine similarity between the query vector and each chunk (1 = same direction)."""
+        if not chunk_ids:
+            return {}
+        async with self.pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT id, 1 - (embedding <=> %s::vector) FROM chunks WHERE id = ANY(%s)",
+                (to_pgvector(vector), list(chunk_ids)),
+            )
+            return {r[0]: float(r[1]) for r in await cur.fetchall()}
 
     async def hits(self, chunk_ids: Sequence[int]) -> dict[int, Hit]:
         if not chunk_ids:

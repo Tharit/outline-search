@@ -62,3 +62,25 @@ def test_identifier_tokens():
         "SM-G991B",
     ]
     assert identifier_tokens("plain words only") == []
+
+
+def test_min_similarity():
+    from outline_search.service import normalize_min_similarity
+
+    assert normalize_min_similarity(None) == 0.0
+    assert normalize_min_similarity(0) == 0.0
+    assert normalize_min_similarity(0.42) == 0.42
+    assert normalize_min_similarity(1) == 1.0
+    for bad in (-0.1, 1.5, "0.5", True, [0.5]):
+        with pytest.raises(InvalidRequest):
+            normalize_min_similarity(bad)
+
+
+def test_stopwords_are_function_words_only():
+    from outline_search.stopwords import STOPWORDS
+
+    for word in ("zu", "um", "und", "the", "of", "de", "els", "amb"):
+        assert word in STOPWORDS
+    for word in ("hintergrund", "entfernen", "tool", "heizung", "light.kitchen", "temperatur"):
+        assert word not in STOPWORDS
+    assert all(w == w.lower() for w in STOPWORDS)

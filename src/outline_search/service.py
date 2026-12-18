@@ -64,6 +64,17 @@ def normalize_limit(value: Any) -> int:
     return value
 
 
+def normalize_min_similarity(value: Any) -> float:
+    """0 (default) means no cut-off."""
+    if value is None:
+        return 0.0
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise InvalidRequest("min_similarity must be a number between 0 and 1")
+    if not 0.0 <= float(value) <= 1.0:
+        raise InvalidRequest("min_similarity must be a number between 0 and 1")
+    return float(value)
+
+
 def normalize_query(value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         raise InvalidRequest("query is required")
@@ -84,7 +95,7 @@ class SearchService:
             return ""
         return self.cfg.outline_public_url + (path if path.startswith("/") else "/" + path)
 
-    def _hit_dict(self, hit: Hit, score: float) -> dict[str, Any]:
+    def _hit_dict(self, hit: Hit, score: float, similarity: float | None) -> dict[str, Any]:
         return {
             "text": hit.text,
             "title": hit.title,
@@ -95,6 +106,7 @@ class SearchService:
             "url": self._url(hit.path),
             "updated_at": hit.updated_at.isoformat(),
             "score": round(score, 6),
+            "similarity": None if similarity is None else round(similarity, 4),
         }
 
     def _document_dict(self, doc: StoredDocument) -> dict[str, Any]:
@@ -109,14 +121,24 @@ class SearchService:
         }
 
     async def search(
-        self, query: Any, limit: Any = None, collection_ids: Any = None
+        self,
+        query: Any,
+        limit: Any = None,
+        collection_ids: Any = None,
+        min_similarity: Any = None,
     ) -> dict[str, Any]:
+        """Hybrid search. `score` (rank fusion) orders the results; `similarity` (cosine,
+        query vs. chunk) says how close each one is and is what `min_similarity` filters on.
+        Without a query vector (embedding server down) similarity is null and no cut-off is
+        applied — `mode` tells the caller."""
         query = normalize_query(query)
         limit = normalize_limit(limit)
         collections = normalize_collection_ids(collection_ids)
+        threshold = normalize_min_similarity(min_similarity)
         k = max(CANDIDATES_MIN, limit * 5)
 
         mode = "hybrid"
+        qvec: list[float] | None = None
         rankings: list[list[int]] = []
         try:
             [qvec] = await self.embedder.embed([self.cfg.embeddings_query_prefix + query])
@@ -125,11 +147,22 @@ class SearchService:
             # keep answering from full-text alone rather than failing the caller
             log.warning("query embedding failed, full-text only: %s", exc)
             mode = "text_only"
+            qvec = None
         rankings.append(await self.store.text_candidates(query, k, collections))
 
-        fused = reciprocal_rank_fusion(rankings)[:limit]
+        fused = reciprocal_rank_fusion(rankings)
+        sims: dict[int, float] = {}
+        if qvec is not None:
+            sims = await self.store.similarities([cid for cid, _ in fused], qvec)
+            if threshold > 0:
+                fused = [(cid, sc) for cid, sc in fused if sims.get(cid, -1.0) >= threshold]
+        fused = fused[:limit]
         hits = await self.store.hits([chunk_id for chunk_id, _ in fused])
-        results = [self._hit_dict(hits[cid], score) for cid, score in fused if cid in hits]
+        results = [
+            self._hit_dict(hits[cid], score, sims.get(cid) if qvec is not None else None)
+            for cid, score in fused
+            if cid in hits
+        ]
         return {"results": results, "mode": mode}
 
     async def read(self, document_id: Any) -> dict[str, Any] | None:

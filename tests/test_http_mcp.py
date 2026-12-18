@@ -174,3 +174,13 @@ def test_index_now_is_not_exposed_over_mcp(client):
     resp = mcp_call(client, "index", {"document_id": "x"})
     body = resp.json()
     assert "error" in body or body["result"].get("isError") is True
+
+
+def test_min_similarity_over_http_and_mcp(client):
+    args = {"query": "temperature preference", "limit": 5, "min_similarity": 0.3}
+    http = client.post("/search", json=args, headers=AUTH)
+    assert http.status_code == 200
+    assert all(r["similarity"] >= 0.3 for r in http.json()["results"])
+    assert mcp_result(mcp_call(client, "search", args)) == http.json()
+    bad = client.post("/search", json={"query": "x", "min_similarity": 2}, headers=AUTH)
+    assert bad.status_code == 400

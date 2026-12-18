@@ -163,9 +163,12 @@ Every endpoint except `/healthz` needs `Authorization: Bearer $API_TOKEN`. JSON 
 ```bash
 H="Authorization: Bearer $API_TOKEN"
 
-# search (limit default 5, max 50; collection_ids optional)
+# search (limit default 5, max 50; collection_ids and min_similarity optional)
 curl -s -X POST http://localhost:8000/search -H "$H" \
   -d '{"query": "temperature preference", "limit": 5}'
+
+curl -s -X POST http://localhost:8000/search -H "$H" \
+  -d '{"query": "temperature preference", "min_similarity": 0.5}'
 
 curl -s -X POST http://localhost:8000/search -H "$H" \
   -d '{"query": "light.kitchen_ceiling_2", "collection_ids": ["<collection-uuid>"]}'
@@ -183,17 +186,29 @@ curl -s -X POST http://localhost:8000/search -H "$H" \
       "collection_name": "People",
       "url": "https://outline.example.org/doc/preferences-065cf532-1",
       "updated_at": "2026-12-01T12:00:10+00:00",
-      "score": 0.032787
+      "score": 0.032787,
+      "similarity": 0.7312
     }
   ],
   "mode": "hybrid"
 }
 ```
 
-`score` is the reciprocal-rank-fusion score (higher is better; comparable within one
-response only). `mode` is `text_only` when the embedding server is unreachable — search
-then answers from full-text alone instead of failing. Search always returns the nearest
-matches; there is no relevance cut-off.
+Two numbers per hit, for two different jobs:
+
+- **`score`** orders the results. It is the reciprocal-rank-fusion score, computed from
+  ranks only (`1/(60 + vector rank) + 1/(60 + full-text rank)`, maximum 2/61 ≈ 0.0328): it
+  says *where* a passage placed, not *how good* it is, and is not comparable across queries.
+  The nearest passage always scores high, even when nothing in the wiki is related.
+- **`similarity`** says how close a passage is: cosine similarity between query and passage
+  (0–1 in practice, comparable across queries; higher = closer). Use it to judge relevance.
+  `min_similarity` (default 0 = no cut-off) drops passages below the threshold, so a search
+  can come back empty instead of returning the least-bad passages. What a good threshold is
+  depends on the embedding model and your content — look at the values your own queries
+  produce before setting one.
+
+`mode` is `text_only` when the embedding server is unreachable — search then answers from
+full-text alone instead of failing; `similarity` is `null` and `min_similarity` is ignored.
 
 ```bash
 # full markdown of one indexed document (served from the index: works while Outline is down)
@@ -220,7 +235,7 @@ find what they wrote without waiting for the next poll. It is HTTP only, not exp
 
 Streamable HTTP at `/mcp`, stateless, same bearer token. Tools:
 
-- `search(query, limit=5, collection_ids=None)` — same as `POST /search`
+- `search(query, limit=5, collection_ids=None, min_similarity=0)` — same as `POST /search`
 - `read_doc(document_id)` — same as `POST /read`
 
 Claude Code:
@@ -243,9 +258,14 @@ claude mcp add --transport http outline-search https://outline-search.example.or
   on paragraphs, then lines, then hard. Each chunk is embedded as
   `document prefix + title + heading path + text`.
 - **Hybrid search**: up to 50 candidates from pgvector cosine similarity and 50 from
-  full-text search are merged with reciprocal rank fusion (k = 60). Full-text ORs the query
-  terms (natural-language queries rarely have all their words in one chunk) using the
-  `simple` configuration, so identifiers and non-English words are not stemmed.
+  full-text search are merged with reciprocal rank fusion (k = 60). Full-text uses the
+  `simple` configuration, so identifiers and non-English words are not stemmed. It ORs the
+  query's terms (natural-language queries rarely have all their words in one chunk) after
+  removing German/English/Catalan **stopwords from the query** (only the query: documents
+  are indexed unchanged) — otherwise words like "zu", "um", "the" match nearly everything.
+  Full-text ranking: exact identifier matches first, then the number of *distinct* query
+  terms in a chunk, then `ts_rank_cd` normalised by chunk length (long texts don't win by
+  repetition).
   Identifier-looking tokens (`light.kitchen_ceiling_2`, `SM-G991B`) are additionally matched
   as exact phrases and rank first — Postgres's parser splits them into parts otherwise.
   Collection filters use pgvector's iterative index scans, so filtered queries still return

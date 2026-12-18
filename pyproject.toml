@@ -1,6 +1,6 @@
 [project]
 name = "outline-search"
-version = "0.1.0"
+version = "0.2.0"
 description = "Hybrid (semantic + full-text) search over a self-hosted Outline wiki: HTTP API and MCP server, index in Postgres/pgvector"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
