@@ -1,7 +1,8 @@
 """Read-only Outline API client.
 
-Only read methods are ever called: auth.info, collections.list, documents.list,
-documents.info. Handles pagination, 429 with Retry-After, timeouts and transient failures.
+Only read methods can be called (READ_METHODS); the sync uses collections.list,
+documents.list and documents.info — the three route scopes an API key needs.
+Handles pagination, 429 with Retry-After, timeouts and transient failures.
 """
 
 from __future__ import annotations

@@ -35,12 +35,18 @@ The API key decides what is searchable. So:
 2. Give that user access to the collections the callers may see, nothing more. Anything
    it can read, every caller can find. Use `OUTLINE_EXCLUDED_COLLECTION_IDS` for collections
    the user must see for other reasons but this instance should not index.
-3. Create the API key with the narrowest read-only scopes your Outline version supports.
-   Current Outline supports scoped keys; this service calls only `auth.info`,
-   `collections.list`, `documents.list` and `documents.info`, so the scopes
-   **`documents:read collections:read`** should suffice (verify on your version: if
-   `/healthz` shows no `last_sync` and the log shows 401/403 errors, the scopes are too
-   narrow).
+3. Create the API key with the narrowest scopes your Outline version supports. The sync
+   calls exactly three methods, so the narrowest choice is three route scopes (Settings →
+   API & Apps → New API key → Scopes, space-separated):
+
+   ```
+   /api/documents.list /api/documents.info /api/collections.list
+   ```
+
+   Newer Outline versions also accept them without the `/api/` prefix (they add it). If a
+   version rejects route scopes, use the broader read-only namespace scopes
+   `documents:read collections:read` instead. Check after the first start: if `/healthz`
+   shows no `last_sync` and the log shows 401/403 errors, the scopes are too narrow.
 4. Anyone with the service's bearer token (`API_TOKEN`) can search everything in the index.
    Treat the token like the key.
 
