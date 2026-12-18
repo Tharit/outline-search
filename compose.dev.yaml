@@ -1,0 +1,45 @@
+# DEVELOPMENT ONLY — not the production stack definition (that lives in the ops repo).
+# Throwaway pgvector database + the service with the production hardening applied, so the
+# image can be tried exactly as it will run:
+#   cp .env.example .env   # fill in Outline URL/key and an embeddings endpoint
+#   docker compose -f compose.dev.yaml up --build
+# The embedding server is NOT part of this file (point EMBEDDINGS_BASE_URL at one).
+name: outline-search-dev
+
+services:
+  db:
+    image: pgvector/pgvector:1.0.0-pg18-trixie@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${PGPASSWORD:?required}
+      APP_PASSWORD: ${PGPASSWORD:?required}
+    volumes:
+      # creates role + database (non-superuser) and the extension, like a real setup
+      - ./dev/initdb.sh:/docker-entrypoint-initdb.d/10-outline-search.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+
+  outline-search:
+    build: .
+    image: outline-search:dev
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-m", "outline_search.health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 512m
+    pids_limit: 128
