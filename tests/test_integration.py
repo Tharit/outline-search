@@ -196,6 +196,33 @@ async def test_collection_filter_restricts_results(env):
     ]
 
 
+async def test_exclude_collection_filter(env):
+    ids = seed(env.outline)
+    loose = env.outline.add_doc("Loose note", "temperature preference without a collection", None)
+    await env.indexer.full_sync()
+    res = await env.service.search(
+        "temperature preference", limit=10, exclude_collection_ids=[ids["people"]]
+    )
+    found = {r["document_id"] for r in res["results"]}
+    assert ids["anna"] not in found
+    assert loose in found  # no collection = never excluded
+    assert {r["collection_id"] for r in res["results"]} <= {ids["home"], None}
+    # include and exclude combine; excluding the only included collection leaves nothing
+    assert (
+        await env.titles(
+            "temperature preference",
+            collection_ids=[ids["people"]],
+            exclude_collection_ids=[ids["people"]],
+        )
+        == []
+    )
+    # full-text side alone honours the exclusion too
+    text_hits = await env.store.hits(
+        await env.store.text_candidates("staubsauger", 10, None, [ids["home"]])
+    )
+    assert "Vacuum" not in {h.title for h in text_hits.values()}
+
+
 async def test_update_is_reflected_and_unchanged_docs_are_not_reembedded(env):
     ids = seed(env.outline)
     await env.indexer.full_sync()

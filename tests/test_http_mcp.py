@@ -144,6 +144,12 @@ def test_http_validation_errors(client):
         ).status_code
         == 400
     )
+    assert (
+        client.post(
+            "/search", json={"query": "x", "exclude_collection_ids": "nope"}, headers=AUTH
+        ).status_code
+        == 400
+    )
     assert client.post("/search", content=b"not json", headers=AUTH).status_code == 400
     assert (
         client.post(

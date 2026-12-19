@@ -133,6 +133,7 @@ async def http_search(request: Request) -> JSONResponse:
             body.get("limit"),
             body.get("collection_ids"),
             body.get("min_similarity"),
+            body.get("exclude_collection_ids"),
         )
     except InvalidRequest as exc:
         return _bad_request(exc)
@@ -210,6 +211,10 @@ def build_mcp(get_state) -> MCPServer:
             list[str] | None,
             Field(description="Optional: only search these collection UUIDs"),
         ] = None,
+        exclude_collection_ids: Annotated[
+            list[str] | None,
+            Field(description="Optional: leave these collection UUIDs out"),
+        ] = None,
         min_similarity: Annotated[
             float,
             Field(
@@ -219,7 +224,9 @@ def build_mcp(get_state) -> MCPServer:
         ] = 0.0,
     ) -> dict[str, Any]:
         try:
-            return await get_state().service.search(query, limit, collection_ids, min_similarity)
+            return await get_state().service.search(
+                query, limit, collection_ids, min_similarity, exclude_collection_ids
+            )
         except InvalidRequest as exc:
             raise ToolError(str(exc)) from None
 

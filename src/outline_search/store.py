@@ -32,6 +32,25 @@ def identifier_tokens(query: str) -> list[str]:
     return list(dict.fromkeys(_IDENTIFIER_RE.findall(query)))[:10]
 
 
+def collection_filter(
+    column: str,
+    include: Sequence[str] | None,
+    exclude: Sequence[str] | None,
+) -> tuple[str, dict[str, Any]]:
+    """`AND …` clause (or "") restricting `column` to `include` and away from `exclude`.
+
+    Chunks without a collection (NULL) never match an include list and always pass an
+    exclude list. Named parameters `incl_colls` / `excl_colls`."""
+    clause, params = "", {}
+    if include:
+        clause += f" AND {column} = ANY(%(incl_colls)s::uuid[])"
+        params["incl_colls"] = list(include)
+    if exclude:
+        clause += f" AND ({column} IS NULL OR {column} <> ALL(%(excl_colls)s::uuid[]))"
+        params["excl_colls"] = list(exclude)
+    return clause, params
+
+
 @dataclass(frozen=True)
 class StoredState:
     content_hash: str
@@ -237,25 +256,24 @@ class Store:
     # ------------------------------------------------------------------ search
 
     async def vector_candidates(
-        self, vector: Sequence[float], k: int, collection_ids: Sequence[str] | None
+        self,
+        vector: Sequence[float],
+        k: int,
+        collection_ids: Sequence[str] | None,
+        exclude_collection_ids: Sequence[str] | None = None,
     ) -> list[int]:
+        where, params = collection_filter("collection_id", collection_ids, exclude_collection_ids)
+        params.update(q=to_pgvector(vector), k=k)
         async with self.pool.connection() as conn, conn.transaction():
             # pgvector >= 0.8: keep scanning the HNSW index until enough rows pass the filter
             # (default in 1.0, explicit here for 0.8.x)
             await conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
             await conn.execute("SET LOCAL hnsw.ef_search = 100")
-            q = to_pgvector(vector)
-            if collection_ids:
-                cur = await conn.execute(
-                    "SELECT id FROM chunks WHERE collection_id = ANY(%s::uuid[]) "
-                    "ORDER BY embedding <=> %s::vector LIMIT %s",
-                    (list(collection_ids), q, k),
-                )
-            else:
-                cur = await conn.execute(
-                    "SELECT id FROM chunks ORDER BY embedding <=> %s::vector LIMIT %s",
-                    (q, k),
-                )
+            cur = await conn.execute(
+                f"SELECT id FROM chunks WHERE TRUE {where} "
+                "ORDER BY embedding <=> %(q)s::vector LIMIT %(k)s",
+                params,
+            )
             rows = await cur.fetchall()
             # relaxed_order may return slightly out-of-order rows; re-sort exactly
             ids = [r[0] for r in rows]
@@ -263,12 +281,16 @@ class Store:
                 return []
             cur = await conn.execute(
                 "SELECT id FROM chunks WHERE id = ANY(%s) ORDER BY embedding <=> %s::vector, id",
-                (ids, q),
+                (ids, params["q"]),
             )
             return [r[0] for r in await cur.fetchall()]
 
     async def text_candidates(
-        self, query: str, k: int, collection_ids: Sequence[str] | None
+        self,
+        query: str,
+        k: int,
+        collection_ids: Sequence[str] | None,
+        exclude_collection_ids: Sequence[str] | None = None,
     ) -> list[int]:
         """Full-text candidates, `simple` config.
 
@@ -284,10 +306,10 @@ class Store:
             "idents": idents,
             "stop": sorted(STOPWORDS),
         }
-        where_coll = ""
-        if collection_ids:
-            where_coll = "AND c.collection_id = ANY(%(colls)s::uuid[])"
-            params["colls"] = list(collection_ids)
+        where_coll, coll_params = collection_filter(
+            "c.collection_id", collection_ids, exclude_collection_ids
+        )
+        params.update(coll_params)
         stmt = f"""
             WITH terms AS (
                 SELECT plainto_tsquery('simple', u.lexeme) AS tq

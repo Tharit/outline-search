@@ -163,7 +163,7 @@ Every endpoint except `/healthz` needs `Authorization: Bearer $API_TOKEN`. JSON 
 ```bash
 H="Authorization: Bearer $API_TOKEN"
 
-# search (limit default 5, max 50; collection_ids and min_similarity optional)
+# search (limit default 5, max 50; collection_ids, exclude_collection_ids, min_similarity optional)
 curl -s -X POST http://localhost:8000/search -H "$H" \
   -d '{"query": "temperature preference", "limit": 5}'
 
@@ -172,6 +172,10 @@ curl -s -X POST http://localhost:8000/search -H "$H" \
 
 curl -s -X POST http://localhost:8000/search -H "$H" \
   -d '{"query": "light.kitchen_ceiling_2", "collection_ids": ["<collection-uuid>"]}'
+
+# everything except one collection (e.g. one that another tool searches on its own)
+curl -s -X POST http://localhost:8000/search -H "$H" \
+  -d '{"query": "robot vacuum", "exclude_collection_ids": ["<collection-uuid>"]}'
 ```
 
 ```json
@@ -235,7 +239,8 @@ find what they wrote without waiting for the next poll. It is HTTP only, not exp
 
 Streamable HTTP at `/mcp`, stateless, same bearer token. Tools:
 
-- `search(query, limit=5, collection_ids=None, min_similarity=0)` — same as `POST /search`
+- `search(query, limit=5, collection_ids=None, min_similarity=0, exclude_collection_ids=None)` —
+  same as `POST /search`
 - `read_doc(document_id)` — same as `POST /read`
 
 Claude Code:

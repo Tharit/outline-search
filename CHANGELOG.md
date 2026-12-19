@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 — 2026-12-19
+
+- `exclude_collection_ids` (HTTP and MCP `search`): leave collections out of a search, e.g. one
+  that a separate tool queries on its own. Combines with `collection_ids`; documents without a
+  collection are never excluded. No reindex needed.
+
 ## 0.2.0 — 2026-12-18
 
 - Search results carry `similarity` (cosine, query vs. passage) next to the rank-based

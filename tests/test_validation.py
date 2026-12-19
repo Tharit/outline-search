@@ -30,6 +30,11 @@ def test_collection_filter_rejects_garbage(bad):
         normalize_collection_ids(bad)
 
 
+def test_exclude_filter_error_names_the_parameter():
+    with pytest.raises(InvalidRequest, match="exclude_collection_ids"):
+        normalize_collection_ids(["nope"], "exclude_collection_ids")
+
+
 def test_collection_filter_caps_length():
     import uuid
 

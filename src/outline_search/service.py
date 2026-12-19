@@ -35,20 +35,20 @@ def normalize_document_id(value: Any) -> str:
         raise InvalidRequest("document_id must be a document UUID") from None
 
 
-def normalize_collection_ids(value: Any) -> list[str] | None:
-    """None/empty means "all collections"; otherwise a de-duplicated list of UUIDs."""
+def normalize_collection_ids(value: Any, name: str = "collection_ids") -> list[str] | None:
+    """None/empty means "no filter"; otherwise a de-duplicated list of UUIDs."""
     if value is None:
         return None
     if isinstance(value, str) or not isinstance(value, Sequence):
-        raise InvalidRequest("collection_ids must be a list of collection UUIDs")
+        raise InvalidRequest(f"{name} must be a list of collection UUIDs")
     if len(value) > MAX_COLLECTION_IDS:
-        raise InvalidRequest(f"at most {MAX_COLLECTION_IDS} collection_ids")
+        raise InvalidRequest(f"at most {MAX_COLLECTION_IDS} {name}")
     out: list[str] = []
     for item in value:
         try:
             normalized = str(uuid.UUID(str(item)))
         except ValueError:
-            raise InvalidRequest("collection_ids must be a list of collection UUIDs") from None
+            raise InvalidRequest(f"{name} must be a list of collection UUIDs") from None
         if normalized not in out:
             out.append(normalized)
     return out or None
@@ -126,14 +126,17 @@ class SearchService:
         limit: Any = None,
         collection_ids: Any = None,
         min_similarity: Any = None,
+        exclude_collection_ids: Any = None,
     ) -> dict[str, Any]:
         """Hybrid search. `score` (rank fusion) orders the results; `similarity` (cosine,
         query vs. chunk) says how close each one is and is what `min_similarity` filters on.
         Without a query vector (embedding server down) similarity is null and no cut-off is
-        applied — `mode` tells the caller."""
+        applied — `mode` tells the caller. `collection_ids` restricts the search to those
+        collections, `exclude_collection_ids` leaves those out (both may be combined)."""
         query = normalize_query(query)
         limit = normalize_limit(limit)
         collections = normalize_collection_ids(collection_ids)
+        excluded = normalize_collection_ids(exclude_collection_ids, "exclude_collection_ids")
         threshold = normalize_min_similarity(min_similarity)
         k = max(CANDIDATES_MIN, limit * 5)
 
@@ -142,13 +145,13 @@ class SearchService:
         rankings: list[list[int]] = []
         try:
             [qvec] = await self.embedder.embed([self.cfg.embeddings_query_prefix + query])
-            rankings.append(await self.store.vector_candidates(qvec, k, collections))
+            rankings.append(await self.store.vector_candidates(qvec, k, collections, excluded))
         except EmbeddingError as exc:
             # keep answering from full-text alone rather than failing the caller
             log.warning("query embedding failed, full-text only: %s", exc)
             mode = "text_only"
             qvec = None
-        rankings.append(await self.store.text_candidates(query, k, collections))
+        rankings.append(await self.store.text_candidates(query, k, collections, excluded))
 
         fused = reciprocal_rank_fusion(rankings)
         sims: dict[int, float] = {}
